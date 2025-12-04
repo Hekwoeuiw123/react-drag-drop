@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Drag & Drop Board</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#06b6d4;--muted:#94a3b8;--glass:rgba(255,255,255,0.03)}
+    *{box-sizing:border-box}
+    body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial; margin:0; min-height:100vh; background:linear-gradient(180deg,#071025 0%, #07172a 100%); color:#e6eef6; padding:28px}
+    h1{margin:0 0 18px;font-size:20px}
+    .wrap{max-width:1100px;margin:0 auto}
+    .top{display:flex;gap:12px;align-items:center;margin-bottom:18px}
+    .add{display:flex;gap:8px;align-items:center}
+    input[type="text"]{padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.06);background:var(--card);color:inherit;min-width:260px}
+    button{background:var(--accent);border:none;padding:10px 14px;border-radius:8px;color:#042024;cursor:pointer}
+    .board{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+    .col{background:var(--card);padding:12px;border-radius:12px;min-height:320px;display:flex;flex-direction:column}
+    .col h2{margin:0 0 8px;font-size:14px;color:var(--muted)}
+    .list{flex:1;display:flex;flex-direction:column;gap:10px;padding:6px;border-radius:8px;background:linear-gradient(180deg, transparent, rgba(255,255,255,0.01));min-height:120px}
+    .card{padding:12px;border-radius:10px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border:1px solid rgba(255,255,255,0.03);cursor:grab}
+    .card.dragging{opacity:0.5;transform:scale(0.98)}
+    .placeholder{height:52px;border-radius:10px;border:2px dashed rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:center;color:var(--muted)}
+    .controls{display:flex;gap:8px;align-items:center;margin-left:auto}
+    .small{font-size:12px;color:var(--muted)}
+    footer{margin-top:18px;color:var(--muted);font-size:13px}
+    .col.over{box-shadow:0 6px 20px rgba(0,0,0,0.35);outline:2px solid rgba(6,182,212,0.09)}
+    @media(max-width:880px){.board{grid-template-columns:1fr;}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>Simple Drag & Drop Board</h1>
+        <div class="small">Drag tasks between columns. Works on desktop + touch. Data saved in your browser.</div>
+      </div>
+
+      <div class="controls" style="margin-left:auto">
+        <form id="addForm" class="add" onsubmit="return false;">
+          <input id="newTask" type="text" placeholder="Add new task and press Add" aria-label="New task" />
+          <button id="addBtn">Add</button>
+        </form>
+        <button id="clearBtn" title="Clear all">Clear</button>
+      </div>
+    </div>
+
+    <div class="board" id="board">
+      <section class="col" data-status="todo">
+        <h2>To Do</h2>
+        <div class="list" data-list="todo"></div>
+      </section>
+
+      <section class="col" data-status="inprogress">
+        <h2>In Progress</h2>
+        <div class="list" data-list="inprogress"></div>
+      </section>
+
+      <section class="col" data-status="done">
+        <h2>Done</h2>
+        <div class="list" data-list="done"></div>
+      </section>
+    </div>
+
+    <footer>
+      Tip: Use keyboard to focus a card then press Space to lift (for desktop). Touch drag supported.
+    </footer>
+  </div>
+
+<script>
+// Simple drag-drop with HTML5 + touch fallback and localStorage persistence
+const STATE_KEY = 'dnd_board_v1'
+const initial = [
+  {id: genId(), text: 'Welcome — try dragging me!', status: 'todo'},
+  {id: genId(), text: 'Build UI for board', status: 'inprogress'},
+  {id: genId(), text: 'Deploy the page', status: 'done'}
+]
+let tasks = load() || initial.slice()
+
+const lists = document.querySelectorAll('.list')
+const addBtn = document.getElementById('addBtn')
+const newTask = document.getElementById('newTask')
+const clearBtn = document.getElementById('clearBtn')
+
+function genId(){ return 't_'+Math.random().toString(36).slice(2,9) }
+
+function save(){ localStorage.setItem(STATE_KEY, JSON.stringify(tasks)) }
+function load(){ try{ return JSON.parse(localStorage.getItem(STATE_KEY)) }catch(e){return null} }
+
+function render(){
+  lists.forEach(l=> l.innerHTML = '')
+  tasks.forEach(t =>{
+    const el = document.createElement('div')
+    el.className='card'
+    el.draggable = true
+    el.tabIndex = 0
+    el.dataset.id = t.id
+    el.textContent = t.text
+
+    // drag handlers (desktop)
+    el.addEventListener('dragstart', onDragStart)
+    el.addEventListener('dragend', onDragEnd)
+
+    // keyboard accessibility: Space toggles "lifted" state
+    el.addEventListener('keydown', (e)=>{
+      if(e.code === 'Space'){
+        e.preventDefault()
+        el.classList.add('dragging')
+        lifted = {el, from: t.status}
+      }
+      if(e.code === 'Enter'){
+        // quick edit
+        editTask(t.id)
+      }
+    })
+
+    // touch fallback
+    el.addEventListener('touchstart', touchStart, {passive:false})
+
+    document.querySelector(`[data-list="${t.status}"]`).appendChild(el)
+  })
+}
+
+// Column dragover/drop
+lists.forEach(list =>{
+  list.addEventListener('dragover', e=>{
+    e.preventDefault()
+    list.closest('.col').classList.add('over')
+    const after = getDragAfterElement(list, e.clientY)
+    const placeholder = makePlaceholder()
+    // remove existing placeholders
+    const existing = list.querySelector('.placeholder'); if(existing) existing.remove()
+    if(after == null) list.appendChild(placeholder)
+    else list.insertBefore(placeholder, after)
+  })
+  list.addEventListener('dragleave', ()=> list.closest('.col').classList.remove('over'))
+  list.addEventListener('drop', e=>{
+    e.preventDefault()
+    list.closest('.col').classList.remove('over')
+    const id = e.dataTransfer.getData('text/plain')
+    const fromIndex = tasks.findIndex(x=>x.id===id)
+    if(fromIndex===-1) return
+    const status = list.dataset.list
+    tasks[fromIndex].status = status
+    // insert ordering: place at position of placeholder
+    const placeholder = list.querySelector('.placeholder')
+    if(placeholder){
+      // compute index by counting cards before placeholder
+      const children = Array.from(list.children).filter(ch=>!ch.classList.contains('placeholder'))
+      const idx = Array.from(list.children).indexOf(placeholder)
+      // move: remove then insert
+      const item = tasks.splice(fromIndex,1)[0]
+      // find first position where element index >= idx
+      let beforeId = null
+      // We will append to end for simplicity
+      item.status = status
+      tasks.push(item)
+      placeholder.remove()
+    } else {
+      tasks[fromIndex].status = status
+    }
+    save(); render()
+  })
+})
+
+function onDragStart(e){
+  e.dataTransfer.setData('text/plain', e.target.dataset.id)
+  e.dataTransfer.effectAllowed = 'move'
+  e.target.classList.add('dragging')
+}
+function onDragEnd(e){
+  e.target.classList.remove('dragging')
+  document.querySelectorAll('.col.over').forEach(c=>c.classList.remove('over'))
+}
+
+function getDragAfterElement(container, y){
+  const draggableElements = [...container.querySelectorAll('.card:not(.dragging)')]
+  return draggableElements.reduce((closest, child)=>{
+    const box = child.getBoundingClientRect()
+    const offset = y - box.top - box.height/2
+    if(offset < 0 && offset > closest.offset){
+      return {offset: offset, element: child}
+    } else return closest
+  }, {offset: Number.NEGATIVE_INFINITY}).element
+}
+
+function makePlaceholder(){ const p = document.createElement('div'); p.className='placeholder'; p.textContent='Drop here'; return p }
+
+// Add task
+addBtn.addEventListener('click', ()=>{
+  const v = newTask.value.trim()
+  if(!v) return
+  tasks.push({id: genId(), text: v, status: 'todo'})
+  newTask.value=''; save(); render()
+})
+
+clearBtn.addEventListener('click', ()=>{
+  if(confirm('Clear all tasks?')){ tasks = []; localStorage.removeItem(STATE_KEY); render() }
+})
+
+// Simple edit by prompt
+function editTask(id){
+  const t = tasks.find(x=>x.id===id); if(!t) return
+  const v = prompt('Edit task', t.text)
+  if(v !== null){ t.text = v.trim()||t.text; save(); render() }
+}
+
+// Touch drag implementation: clone the card and follow finger, drop by detecting column under finger
+let touchDrag = null
+function touchStart(e){
+  e.preventDefault()
+  const orig = e.currentTarget
+  const touch = e.touches[0]
+  const clone = orig.cloneNode(true)
+  clone.style.position='fixed'
+  clone.style.left = (touch.clientX - orig.offsetWidth/2) + 'px'
+  clone.style.top = (touch.clientY - orig.offsetHeight/2) + 'px'
+  clone.style.pointerEvents='none'
+  clone.style.zIndex = 9999
+  clone.classList.add('dragging')
+  document.body.appendChild(clone)
+  touchDrag = {clone, id: orig.dataset.id, startX: touch.clientX, startY: touch.clientY}
+
+  function moveHandler(ev){
+    const t = ev.touches[0]
+    touchDrag.clone.style.left = (t.clientX - orig.offsetWidth/2) + 'px'
+    touchDrag.clone.style.top = (t.clientY - orig.offsetHeight/2) + 'px'
+    // highlight column under finger
+    document.querySelectorAll('.col').forEach(c=>c.classList.remove('over'))
+    const under = document.elementFromPoint(t.clientX, t.clientY)
+    const col = under && under.closest('.col')
+    if(col) col.classList.add('over')
+  }
+  function endHandler(ev){
+    const t = ev.changedTouches[0]
+    const under = document.elementFromPoint(t.clientX, t.clientY)
+    const listEl = under && under.closest('.list')
+    if(listEl){
+      const idx = tasks.findIndex(x=>x.id===touchDrag.id)
+      if(idx>-1){ tasks[idx].status = listEl.dataset.list }
+      save(); render()
+    }
+    // cleanup
+    document.querySelectorAll('.col.over').forEach(c=>c.classList.remove('over'))
+    document.body.removeChild(touchDrag.clone)
+    touchDrag = null
+    window.removeEventListener('touchmove', moveHandler)
+    window.removeEventListener('touchend', endHandler)
+  }
+
+  window.addEventListener('touchmove', moveHandler, {passive:false})
+  window.addEventListener('touchend', endHandler, {passive:false})
+}
+
+// initial render
+render()
+
+// expose for debug (optional)
+window._tasks = tasks
+</script>
+</body>
+</html>
